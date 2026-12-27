@@ -65,6 +65,12 @@ def weston():
     os.environ["XDG_RUNTIME_DIR"] = runtime
     os.environ["GDK_BACKEND"] = "wayland"
 
+    # Warmup build: the first window realization of a session measures
+    # provisionally, under-reporting minimum sizes and hiding overflows.
+    from preview_panel import build_and_measure
+
+    build_and_measure("job_status", 800, 480, "medium")
+
     yield
 
     proc.terminate()

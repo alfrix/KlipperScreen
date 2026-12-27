@@ -39,6 +39,7 @@ created and laid out for real, there is simply nothing to display it.
 import json
 import os
 import random
+import subprocess
 import sys
 import time
 
@@ -46,6 +47,7 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 for p in (REPO, os.path.join(REPO, "tests")):
     if p not in sys.path:
         sys.path.insert(0, p)
+
 
 THUMBNAILS = os.path.join(REPO, "tests", "assets", "thumbnails")
 THUMBNAIL = os.path.join(THUMBNAILS, "voron_foot_0.2_FLEX-300x300.png")
@@ -71,8 +73,9 @@ import argparse
 import gi
 
 gi.require_version("Gtk", "3.0")
+gi.require_version("Gdk", "3.0")
 from fakes.runtime import FakePrinter, FakeScreen, build_printer
-from gi.repository import GLib
+from gi.repository import Gdk, GLib, Gtk
 
 # Canonical on-screen resolutions for the fit matrix.
 RESOLUTIONS = [
@@ -260,11 +263,22 @@ def _build_printer(extruders=1):
 
 
 def _build(
-    panel_name, width=800, height=480, font_size="medium", theme="material-dark", extruders=1
+    panel_name,
+    width=800,
+    height=480,
+    font_size="medium",
+    theme="material-dark",
+    extruders=1,
+    font_family=None,
+    extra_css=None,
 ):
     """Faithfully build the real host+panel tree the way ``screen.attach_panel``
     does, map ``main_grid`` into a real window at the target resolution, and let
     the layout settle.  Returns ``(screen, host, panel, window)``.
+
+    ``font_family`` forces the font family (test-only) via a USER-priority
+    CSS provider.  It is removed after measuring so it cannot leak into later
+    builds.
 
     Does NOT block and does NOT tear down -- callers pump/measure/destroy.
     """
@@ -280,6 +294,7 @@ def _build(
         font_size=font_size,
         theme=theme,
         printer=_build_printer(extruders),
+        font_family=font_family,
     )
     screen._config.set("main", "show_heater_power", "True")
     screen.files.has_thumbnail = lambda filename: os.path.exists(THUMBNAIL)
@@ -294,6 +309,22 @@ def _build(
 
     screen.load_base_styles()
     screen.change_theme(theme)
+
+    if font_family:
+        provider = Gtk.CssProvider()
+        provider.load_from_data(f'* {{ font-family: "{font_family}"; }}'.encode())
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_USER
+        )
+        screen._test_font_provider = provider
+
+    if extra_css:
+        provider = Gtk.CssProvider()
+        provider.load_from_data(extra_css.encode())
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_USER
+        )
+        screen._test_extra_provider = provider
 
     panel = Panel(screen, panel_name.title())
     host.add_content(panel)
@@ -320,12 +351,21 @@ def _build(
     return screen, host, panel, window
 
 
-def build_and_measure(panel_name, width=800, height=480, font_size="medium", theme="material-dark"):
+def build_and_measure(
+    panel_name,
+    width=800,
+    height=480,
+    font_size="medium",
+    theme="material-dark",
+    font_family=None,
+    extra_css=None,
+):
     """Faithfully build + measure one (panel, resolution, font) and tear down
     cleanly.  Returns a fit dict:
 
-        {panel, width, height, font_size,
-         min_w, min_h, fits, violations, error}
+        {panel, width, height, font_size, font_family,
+         min_w, min_h, fits, violations, error,
+         font_width_factor, font_height_factor}
 
     ``fits`` is the "layout won't fit" signal: the host's minimum preferred size
     fits the resolution (see the note below).  Never blocks; always leaves the
@@ -338,16 +378,21 @@ def build_and_measure(panel_name, width=800, height=480, font_size="medium", the
     """
     from render.fit import check_fit
 
-    screen, host, panel, window = _build(panel_name, width, height, font_size, theme)
+    screen, host, panel, window = _build(
+        panel_name, width, height, font_size, theme, font_family=font_family, extra_css=extra_css
+    )
     result = {
         "panel": panel_name,
         "width": width,
         "height": height,
         "font_size": font_size,
+        "font_family": font_family,
         "min_w": host.main_grid.get_preferred_width()[0],
         "min_h": host.main_grid.get_preferred_height()[0],
         "violations": [],
         "error": None,
+        "font_width_factor": screen.gtk.font_width_factor,
+        "font_height_factor": screen.gtk.font_height_factor,
     }
     try:
         # "Layout won't fit" signal: the host's minimum preferred size must fit
@@ -374,8 +419,35 @@ def build_and_measure(panel_name, width=800, height=480, font_size="medium", the
                 panel.deactivate()
             except Exception:
                 pass
+        _remove_test_font_provider(screen)
         window.destroy()
     return result
+
+
+def _remove_test_font_provider(screen):
+    """Undo forced-font/extra CSS providers so they cannot leak into later builds."""
+    for attr in ("_test_font_provider", "_test_extra_provider"):
+        provider = getattr(screen, attr, None)
+        if provider is not None:
+            Gtk.StyleContext.remove_provider_for_screen(Gdk.Screen.get_default(), provider)
+            delattr(screen, attr)
+
+
+def _fc_match(family):
+    """(family, file) fontconfig resolves the family to, None when unavailable.
+    A family that is not installed falls back silently, so report what renders."""
+    try:
+        out = subprocess.run(
+            ["fc-match", "-f", "%{family[0]}|%{file}", family],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=True,
+        ).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return None, None
+    name, _, path = out.partition("|")
+    return name or None, path
 
 
 def open_panel(
@@ -386,6 +458,7 @@ def open_panel(
     theme="material-dark",
     random=False,
     extruders=1,
+    font_family=None,
 ):
     """Interactive: build, render the actual window, and wait for close.
 
@@ -394,14 +467,28 @@ def open_panel(
     animates the job_status feed with each field swept 0..nominal.
     """
     screen, host, panel, window = _build(
-        panel_name, width, height, font_size, theme, extruders=extruders
+        panel_name, width, height, font_size, theme, extruders=extruders, font_family=font_family
     )
     window.set_title(f"KlipperScreen - {panel_name}")
+    # Report the font that actually renders.  A typo'd or uninstalled family
+    # falls back silently otherwise.
+    from ks_includes import font_metrics
+
+    requested = font_family or font_metrics.resolve_font_family(theme)
+    resolved, font_file = _fc_match(requested)
     print(
         f"FONT '{font_size}' -> {screen.gtk.font_size:.1f}px "
-        f"(ratio {screen.gtk.font_ratio}, vertical={screen.vertical_mode})",
+        f"(ratio {screen.gtk.font_ratio}, vertical={screen.vertical_mode}, "
+        f"wf={screen.gtk.font_width_factor:.3f} hf={screen.gtk.font_height_factor:.3f}) "
+        f"requested={requested!r}" + (f" resolved={resolved!r} ({font_file})" if resolved else ""),
         flush=True,
     )
+    if font_family and resolved and resolved.lower() != font_family.lower():
+        print(
+            f"[WARN] font {font_family!r} is not installed; fontconfig falls "
+            f"back to {resolved!r} -- the preview renders the fallback",
+            flush=True,
+        )
 
     feed_timer = None
     if random:
@@ -516,6 +603,7 @@ def open_panel(
             panel.deactivate()
         except Exception:
             pass
+    _remove_test_font_provider(screen)
     window.destroy()
 
 
@@ -597,6 +685,11 @@ def main():
         help="preview only: build the printer with this many extruders (default 1)",
     )
     parser.add_argument(
+        "--font-family",
+        default=None,
+        help="force this font family",
+    )
+    parser.add_argument(
         "--help",
         action="help",
         default=argparse.SUPPRESS,
@@ -615,6 +708,7 @@ def main():
             args.theme,
             random=args.random,
             extruders=args.extruders,
+            font_family=args.font_family,
         )
     except Exception:  # noqa: BLE001 - surface any panel failure to the user
         import traceback

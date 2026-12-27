@@ -635,6 +635,7 @@ class FakeScreen:
         theme="material-dark",
         config=None,
         printer=None,
+        font_family=None,
     ):
         self.width = width
         self.height = height
@@ -670,7 +671,7 @@ class FakeScreen:
         # Real widget toolkit -- this is what actually builds the UI.
         from ks_includes.KlippyGtk import KlippyGtk
 
-        self.gtk = KlippyGtk(self)
+        self.gtk = KlippyGtk(self, font_family=font_family)
 
         # Production sets gtk.color_list from styles/base.conf graph_colors.
         # Without it, get_temp_color() returns (False, False) and the

@@ -58,3 +58,10 @@ def pytest_addoption(parser):
         help="comma-separated panel names to include in the fit matrix "
         "(default: all TESTED_PANELS)",
     )
+    parser.addoption(
+        "--deep-font-sweep",
+        action="store_true",
+        default=False,
+        help="font sweep: every font tier (default: medium only, which covers "
+        "the routine surface.  Deep is for one-off confirmations)",
+    )

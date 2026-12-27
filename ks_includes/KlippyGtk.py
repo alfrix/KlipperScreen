@@ -12,6 +12,7 @@ import gi
 gi.require_version("Gtk", "3.0")
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
+from ks_includes import font_metrics
 from ks_includes.widgets.scroll import CustomScrolledWindow
 
 
@@ -39,7 +40,7 @@ def format_label(widget, lines=2):
 class KlippyGtk:
     labels = {}
 
-    def __init__(self, screen):
+    def __init__(self, screen, font_family=None):
         self.screen = screen
         self._executor = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         self._http_pixbuf_cache = OrderedDict()
@@ -49,6 +50,14 @@ class KlippyGtk:
             pathlib.Path(__file__).parent.resolve().parent, "styles", screen.theme, "images"
         )
         self.font_size_type = screen._config.get_main_config().get("font_size", "medium")
+        # The effective font's measured metrics normalize the font-size
+        # formula so layouts are font-independent (see font_metrics.py).
+        self.font_family = (
+            font_family
+            if font_family is not None
+            else font_metrics.resolve_font_family(screen.theme)
+        )
+        self.font_width_factor, self.font_height_factor = font_metrics.factors_for(self.font_family)
         self.width = screen.width
         self.height = screen.height
         self.color_list = {}  # This is set by screen.py init_style()
@@ -63,7 +72,16 @@ class KlippyGtk:
         self.height = height
         self.ultra_tall = (height / width) >= 3
         self.font_ratio = [30, 42] if vertical_mode else [40, 27]
-        self.font_size = min(width / self.font_ratio[0], height / self.font_ratio[1])
+        # Divide by the *larger* factor, times a small safety margin, so
+        # glyph dimensions stay at/below the baseline's.  Per-term division
+        # would let a short font's height slack cancel a wide font's width
+        # shrink.
+        normalization = (
+            max(self.font_width_factor, self.font_height_factor) * font_metrics.SAFETY_MARGIN
+        )
+        self.font_size = (
+            min(width / self.font_ratio[0], height / self.font_ratio[1]) / normalization
+        )
         self.img_scale = self.font_size * 2
         self.button_image_scale = 1.38
         self.bsidescale = 0.65  # Buttons with image at the side
@@ -88,7 +106,11 @@ class KlippyGtk:
         self.img_width = self.font_size * 3
         self.img_height = self.font_size * 3
         self.titlebar_height = self.font_size * 2
-        logging.info(f"Font size: {self.font_size:.1f} ({self.font_size_type})")
+        logging.info(
+            f"Font size: {self.font_size:.1f} ({self.font_size_type} "
+            f"family={self.font_family!r} wf={self.font_width_factor:.3f} "
+            f"hf={self.font_height_factor:.3f})"
+        )
 
         if vertical_mode:
             self.action_bar_width = int(width)
